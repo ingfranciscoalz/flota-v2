@@ -4523,7 +4523,7 @@ function AutosComparisonTab({ isDemoMode }) {
             ))}
           </div>
           <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: 11, color: 'var(--text-faint)', letterSpacing: 1.5, fontWeight: 700, textTransform: 'uppercase' }}>Neto mensual</div>
+            <div style={{ fontSize: 11, color: 'var(--text-faint)', letterSpacing: 1.5, fontWeight: 700, textTransform: 'uppercase' }}>Ganancia mensual</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, justifyContent: 'flex-end', marginTop: 3 }}>
               <svg width="16" height="3" style={{ overflow: 'visible' }}>
                 <line x1="0" y1="1.5" x2="16" y2="1.5" stroke="var(--text-faint)" strokeWidth="1.5" strokeDasharray="4 3" />
@@ -4548,7 +4548,7 @@ function AutosComparisonTab({ isDemoMode }) {
             <div key={auto.id} style={{ flex: 1, background: 'var(--bg-dark)', borderRadius: 14, padding: '14px 12px', borderTop: `3px solid ${color}` }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-sub)', marginBottom: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{auto.nombre}</div>
               <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 19, fontWeight: 800, color, lineHeight: 1 }}>{fmt(last[metric])}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-faint)', marginTop: 3, marginBottom: 10 }}>neto este mes</div>
+              <div style={{ fontSize: 11, color: 'var(--text-faint)', marginTop: 3, marginBottom: 10 }}>ganancia este mes</div>
               {delta !== null && (
                 <div style={{ fontSize: 11, fontWeight: 700, color: delta >= 0 ? '#10B981' : '#EF4444', marginBottom: 6 }}>
                   {delta >= 0 ? '▲' : '▼'} {Math.abs(delta)}% vs mes ant.
