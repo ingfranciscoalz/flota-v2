@@ -545,6 +545,22 @@ export async function getTotalesHistoricos() {
   return { ingresos: sumar(turnos), gastos: sumar(gastos) }
 }
 
+// ── KILÓMETROS (desde el rastreador Strix) ───────────────────────────────────
+
+// Km recorridos por día. Un año de tres autos pasa las 1000 filas, así que va
+// por traerTodo.
+export async function getKmDiarios(desde = null) {
+  return traerTodo('km_diarios', 'auto_id, fecha, km, parcial', q => (desde ? q.gte('fecha', desde) : q))
+}
+
+// Estado de la sesión de Strix, sin exponer el token: la tabla no tiene
+// políticas RLS, así que el cliente la consulta por esta función.
+export async function getStrixEstado() {
+  const { data, error } = await supabase.rpc('strix_estado')
+  if (error) return null
+  return data?.[0] || null
+}
+
 export async function getMonthlyStatsByAuto() {
   const now = new Date()
   const since = new Date(now.getFullYear(), now.getMonth() - 8, 1).toISOString().split('T')[0]

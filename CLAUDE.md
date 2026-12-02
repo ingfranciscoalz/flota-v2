@@ -8,9 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 npm run dev       # Dev server (Vite, hot reload)
 npm run build     # Production build → dist/
 npm run preview   # Preview the production build locally
+npm test          # Strix API client tests (node:test, no deps)
 ```
 
-There are no tests. No linter is configured.
+No linter is configured. The only tests are `test/strix.test.mjs`.
 
 **Asset generators** (run from repo root with Node.js):
 ```bash
@@ -61,7 +62,7 @@ The heavy query is `getResumen()` — it fetches autos, choferes, turnos, franco
 - `api/mobbex-create.js` — creates a Mobbex checkout session for subscriptions
 - `api/mobbex-webhook.js` — receives Mobbex payment confirmations and calls `admin_add_payment` RPC to extend the user's subscription in Supabase
 
-Required Vercel env vars: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `MOBBEX_API_KEY`, `MOBBEX_ACCESS_TOKEN`, `MOBBEX_PRICE`
+Required Vercel env vars: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `MOBBEX_API_KEY`, `MOBBEX_ACCESS_TOKEN`, `MOBBEX_PRICE`, `CRON_SECRET`, `VAPID_*`, `STRIX_CLIENT_AUTHORIZATION`
 
 ### Database (Supabase)
 
@@ -71,12 +72,26 @@ Run migrations in order in Supabase SQL Editor:
 3. `migration_addendum2.sql` — adds `vtv_vence` and `seguro_vence` columns to autos
 4. `migration_addendum3.sql` — chofer login (token/QR linking), `comprobante_url` + `marcado_por` on turnos
 5. `migration_addendum4.sql` — soft delete for choferes (`activo`, `desactivado_en`); flips the turnos/francos `chofer_id` FKs from ON DELETE CASCADE to ON DELETE RESTRICT
+6. `migration_addendum5.sql` — repair zones on gastos (`zonas` TEXT[], `eje`, `lado`, `repuesto`, `taller`)
+7. `migration_addendum6.sql` — `patente` on autos, `km_diarios`, `strix_sesion`, and the `strix_estado()` RPC
 
 All tables use RLS with `auth.uid() = user_id` policies. Admin operations use Postgres functions (`get_all_profiles`, `admin_set_activo`, `admin_add_payment`) called via `supabase.rpc()` because the service role key is only used server-side in the webhook.
 
+### Strix (GPS mileage)
+
+`api/strix-km.js` is a Vercel Cron (06:30 UTC / 03:30 AR) that pulls each car's daily km from the Strix tracker API into `km_diarios`, and refreshes `kms.kms_actuales` from the tracker odometer — the maintenance alerts used to depend on that being typed in by hand. `api/_strix.js` holds the client (Vercel ignores `api/` files prefixed with `_`). Cars are matched to trackers by `autos.patente` ↔ `info.domain`.
+
+Three things about this API will bite you, none of them documented anywhere:
+
+- **`Accept-Language` is mandatory.** Without it every authenticated endpoint returns `406`, with an empty body, even with a valid token. Endpoints that exist answer 406; ones that do not answer 404 — that is how you tell them apart.
+- **The refresh token rotates on every call.** Each `/oauth/token` response carries a new one and kills the old. It therefore cannot live in an env var: it lives in `strix_sesion` (no RLS policies, so service-role only) and is written *before* the access token is used. Losing it means re-capturing with mitmproxy.
+- **`Number(null)` is `0`.** `accumulated_mileage` must be null-checked explicitly or a missing field silently becomes "the car did not move".
+
+The API is undocumented and was mapped by intercepting the iPhone app, so it can change without notice. Everything fails loudly, never deletes data, and pushes a "renovar la sesión" notification when auth breaks.
+
 ### PWA / Android
 
-- `public/sw.js` — service worker with stale-while-revalidate strategy. Cache name is `flota-v18`. **When deploying breaking JS changes, bump the cache name** so old clients clear their cache on next activation.
+- `public/sw.js` — service worker with stale-while-revalidate strategy. Cache name is `flota-v19`. **When deploying breaking JS changes, bump the cache name** so old clients clear their cache on next activation.
 - `public/manifest.json` — PWA manifest targeting `flota-v2.vercel.app`
 - `public/.well-known/assetlinks.json` — Digital Asset Links for Android TWA verification. The SHA-256 fingerprint here must match the keystore used to sign the APK. **After any new Android build with a new keystore, update this file.**
 - `twa/gen-android.cjs` — generates a complete Gradle 8.x + AGP 8.3.2 Android project from scratch. Keystore path is resolved via `rootProject.file()` relative to `twa/android/`.

@@ -138,6 +138,24 @@ export function getDemoGastos() {
   ]
 }
 
+export function getDemoKmDiarios() {
+  // 70 días de km para los dos autos del demo, con algunos días sin uso.
+  const filas = []
+  for (let i = 70; i >= 1; i--) {
+    const fecha = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10)
+    const finde = [0, 6].includes(new Date(fecha + 'T12:00:00Z').getUTCDay())
+    // Números estables y repartidos: el mismo día siempre da el mismo km,
+    // pero sin quedar en rampa lineal.
+    const r = (n) => {
+      let x = Math.imul(i + 1, 2654435761) ^ Math.imul(n + 7, 1597334677)
+      x = Math.imul(x ^ (x >>> 15), 2246822519)
+      return ((x ^ (x >>> 13)) >>> 0) / 4294967296
+    }
+    filas.push({ auto_id: 'da1', fecha, km: finde && r(1) < 0.3 ? 0 : Math.round((180 + r(1) * 320) * 10) / 10, parcial: false })
+    filas.push({ auto_id: 'da2', fecha, km: r(2) < 0.08 ? 0 : Math.round((120 + r(2) * 260) * 10) / 10, parcial: false })
+  }
+  return filas
+}
 export function getDemoMonthlyStats() {
   const now = new Date()
   const turnos = [1090000, 1150000, 1210000, 1300000, 1280000, 1350000, 1450000, 1620000, 1380000, 1500000, 1750000, 1920000, 1030000]

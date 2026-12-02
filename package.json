@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "node node_modules/vite/bin/vite.js build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",

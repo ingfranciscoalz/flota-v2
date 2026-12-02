@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from './supabase'
 import {
-  getDemoResumen, getDemoCalendario, getDemoGastos, getDemoMonthlyStats, getDemoMonthlyStatsByAuto,
+  getDemoResumen, getDemoCalendario, getDemoGastos, getDemoMonthlyStats, getDemoMonthlyStatsByAuto, getDemoKmDiarios,
   getDemoTotalesHistoricos,
 } from './demoData'
 import {
@@ -11,7 +11,7 @@ import {
   getAdminUsers, setUserActivo, addPayment,
   createAuto, deleteAuto, createChofer, updateAutoTurnoBase, updateAutoVencimientos, updateChofer, deleteChofer,
   getUserMantItems, createMantItem, updateMantItem, deleteMantItem,
-  getMonthlyStats, getMonthlyStatsByAuto, getTotalesHistoricos,
+  getMonthlyStats, getMonthlyStatsByAuto, getTotalesHistoricos, getKmDiarios, getStrixEstado,
   getDeudas, insertDeuda, saldarDeuda, deleteDeuda,
   savePushSubscription, deletePushSubscription,
   generateChoferLink, desvincularChofer, vincularChofer,
@@ -4645,7 +4645,7 @@ function StatsPage({ resumen, cal, calYear, calMonth, showToast, isDemoMode, isP
     <div className="page">
       {/* Tabs */}
       <div style={{ display: 'flex', gap: 6, marginBottom: 18, background: 'var(--bg-dark)', borderRadius: 12, padding: 4 }}>
-        {[['general', 'General'], ['autos', 'Por auto']].map(([id, label]) => (
+        {[['general', 'General'], ['autos', 'Por auto'], ['km', 'Kilómetros']].map(([id, label]) => (
           <button key={id} onClick={() => setTab(id)} style={{ flex: 1, padding: '9px', background: tab === id ? 'var(--bg-card)' : 'transparent', border: tab === id ? '1px solid #3F7DF533' : '1px solid transparent', borderRadius: 9, color: tab === id ? '#3F7DF5' : 'var(--text-muted)', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: "'DM Sans',sans-serif", transition: 'all 0.2s' }}>
             {label}
           </button>
@@ -4821,7 +4821,169 @@ function StatsPage({ resumen, cal, calYear, calMonth, showToast, isDemoMode, isP
       )}
 
       {tab === 'autos' && <AutosComparisonTab isDemoMode={isDemoMode} />}
+      {tab === 'km' && <KilometrosTab resumen={resumen} isDemoMode={isDemoMode} />}
     </div>
+  )
+}
+
+// Kilómetros recorridos, traídos del rastreador Strix por el cron diario.
+function KilometrosTab({ resumen, isDemoMode }) {
+  const [filas, setFilas] = useState(null)
+  const [estado, setEstado] = useState(null)
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    if (isDemoMode) { setFilas(getDemoKmDiarios()); setLoading(false); return }
+    const desde = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 10)
+    Promise.all([getKmDiarios(desde), getStrixEstado()])
+      .then(([k, e]) => { setFilas(k); setEstado(e) })
+      .catch(() => setFilas([]))
+      .finally(() => setLoading(false))
+  }, [isDemoMode])
+
+  const autos = resumen?.config?.autos || []
+
+  if (loading) return <div className="loading"><div className="spinner" /></div>
+  if (!filas?.length) {
+    return (
+      <div className="loading" style={{ padding: '40px 16px', textAlign: 'center', lineHeight: 1.6 }}>
+        Todavía no hay kilómetros cargados.<br />
+        <span style={{ fontSize: 12, color: 'var(--text-faint)' }}>
+          Los trae solo el rastreador, una vez por día. Cada auto necesita su patente cargada en Flota → Autos.
+        </span>
+      </div>
+    )
+  }
+
+  // Solo los autos que tienen km: los de prueba y los que no están en el
+  // rastreador no deberían ocupar lugar.
+  const conKm = autos.filter(a => filas.some(f => f.auto_id === a.id))
+  const MESES_CORTOS = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC']
+
+  // Serie mensual por auto, para el gráfico
+  const mesesConDatos = [...new Set(filas.map(f => f.fecha.slice(0, 7)))].sort().slice(-9)
+  const dataChart = conKm.map(a => ({
+    id: a.id,
+    nombre: a.nombre,
+    monthly: mesesConDatos.map(m => ({
+      mes: MESES_CORTOS[parseInt(m.slice(5), 10) - 1],
+      km: filas.filter(f => f.auto_id === a.id && f.fecha.startsWith(m)).reduce((s, f) => s + parseFloat(f.km), 0),
+    })),
+  }))
+
+  const mesActual = new Date().toISOString().slice(0, 7)
+  const resumenAuto = conKm.map(a => {
+    const todas = filas.filter(f => f.auto_id === a.id)
+    const delMes = todas.filter(f => f.fecha.startsWith(mesActual))
+    const total = todas.reduce((s, f) => s + parseFloat(f.km), 0)
+    return {
+      ...a,
+      total,
+      mes: delMes.reduce((s, f) => s + parseFloat(f.km), 0),
+      promedio: todas.length ? total / todas.length : 0,
+      dias: todas.length,
+      enCero: todas.filter(f => parseFloat(f.km) === 0).length,
+    }
+  })
+
+  // Detalle de los últimos 30 días, una fila por fecha
+  const fechas = [...new Set(filas.map(f => f.fecha))].sort().slice(-30).reverse()
+  const km = (autoId, fecha) => {
+    const f = filas.find(x => x.auto_id === autoId && x.fecha === fecha)
+    return f ? parseFloat(f.km) : null
+  }
+  const fmtKm = v => (v == null ? '·' : v === 0 ? '0' : v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(Math.round(v)))
+
+  return (
+    <>
+      {estado?.hay_error && (
+        <div style={{ background: '#EF444414', border: '1px solid #EF444455', borderRadius: 12, padding: '11px 13px', marginBottom: 12 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#EF4444', marginBottom: 3 }}>Strix: hay que renovar la sesión</div>
+          <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>
+            Dejaron de llegar los kilómetros. Los datos que ya están siguen intactos.
+          </div>
+        </div>
+      )}
+
+      <div className="card" style={{ marginBottom: 10, padding: '16px 14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+          <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+            {dataChart.map((a, i) => (
+              <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ width: 10, height: 10, borderRadius: 3, background: AUTO_COLORS[i % AUTO_COLORS.length] }} />
+                <span style={{ fontSize: 11, color: 'var(--text-sub)', fontWeight: 600 }}>{a.nombre}</span>
+              </div>
+            ))}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-faint)', letterSpacing: 1.5, fontWeight: 700, textTransform: 'uppercase' }}>Km por mes</div>
+        </div>
+        <MultiLineChart data={dataChart} metric="km" />
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+        {resumenAuto.map((a, i) => {
+          const color = AUTO_COLORS[i % AUTO_COLORS.length]
+          return (
+            <div key={a.id} style={{ flex: '1 1 140px', background: 'var(--bg-dark)', borderRadius: 14, padding: '14px 12px', borderTop: `3px solid ${color}` }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-sub)', marginBottom: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.nombre}</div>
+              <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 19, fontWeight: 800, color, lineHeight: 1 }}>{Math.round(a.mes).toLocaleString('es-AR')}</div>
+              <div style={{ fontSize: 11, color: 'var(--text-faint)', marginTop: 3, marginBottom: 10 }}>km este mes</div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+                <div>
+                  <div style={{ fontSize: 8, color: 'var(--text-faint)', letterSpacing: 1 }}>PROM/DÍA</div>
+                  <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 11, color: 'var(--text-sub)', marginTop: 2 }}>{Math.round(a.promedio).toLocaleString('es-AR')}</div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: 8, color: 'var(--text-faint)', letterSpacing: 1 }}>TOTAL</div>
+                  <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 11, color: 'var(--text-sub)', marginTop: 2 }}>{Math.round(a.total).toLocaleString('es-AR')}</div>
+                </div>
+              </div>
+              {a.enCero > 0 && (
+                <div style={{ fontSize: 10, color: '#F59E0B', marginTop: 7 }}>
+                  {a.enCero} día{a.enCero === 1 ? '' : 's'} sin uso
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="stitle">Detalle diario</div>
+      <div className="card" style={{ padding: '10px 12px' }}>
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: "'DM Mono',monospace", fontSize: 12 }}>
+            <thead>
+              <tr>
+                <th style={{ textAlign: 'left', padding: '6px 4px', fontSize: 9, color: 'var(--text-faint)', letterSpacing: 1, fontWeight: 700 }}>FECHA</th>
+                {conKm.map(a => (
+                  <th key={a.id} style={{ textAlign: 'right', padding: '6px 4px', fontSize: 9, color: 'var(--text-faint)', letterSpacing: 1, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                    {a.nombre.split(' ').pop().toUpperCase()}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {fechas.map(f => (
+                <tr key={f} style={{ borderTop: '1px solid var(--border)' }}>
+                  <td style={{ padding: '6px 4px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{f.slice(8)}/{f.slice(5, 7)}</td>
+                  {conKm.map(a => {
+                    const v = km(a.id, f)
+                    return (
+                      <td key={a.id} style={{ padding: '6px 4px', textAlign: 'right', color: v === 0 ? '#F59E0B' : v == null ? 'var(--text-faint)' : 'var(--text)', fontWeight: v === 0 ? 700 : 400 }}>
+                        {fmtKm(v)}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div style={{ fontSize: 10, color: 'var(--text-faint)', marginTop: 8 }}>
+          En ámbar, los días sin uso. Un punto es un día del que todavía no llegó el dato.
+        </div>
+      </div>
+    </>
   )
 }
 
