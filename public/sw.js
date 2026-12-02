@@ -1,4 +1,4 @@
-const CACHE = 'flota-v20'
+const CACHE = 'flota-v21'
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', e => e.waitUntil(

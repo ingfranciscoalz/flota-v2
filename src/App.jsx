@@ -4394,7 +4394,7 @@ const AUTO_COLORS = ['#3F7DF5', '#10B981', '#F59E0B', '#8B5CF6', '#EF4444']
 
 // `step` es el ancho por punto y `etiquetaCada` cada cuántos puntos se rotula:
 // con 9 meses entran todos, con 90 días hay que espaciarlos.
-function MultiLineChart({ data, metric, step = 52, etiquetaCada = 1 }) {
+function MultiLineChart({ data, metric, step = 52, etiquetaCada = 1, promedio: promedioDado = null }) {
   const scrollRef = useRef(null)
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollLeft = scrollRef.current.scrollWidth
@@ -4409,7 +4409,9 @@ function MultiLineChart({ data, metric, step = 52, etiquetaCada = 1 }) {
   // Pasos redondos que incluyen el cero: dan referencias intermedias y dejan
   // los meses en pérdida dentro del área.
   const { niceMin, span, ticks: ticksY, hayPerdidas } = escalaNice(allVals)
-  const promedio = allVals.reduce((s, v) => s + v, 0) / (allVals.length || 1)
+  // Por defecto, el promedio de todo lo dibujado. Quien llama puede pasar uno
+  // propio si hay puntos que no deberían pesar en la referencia.
+  const promedio = promedioDado ?? allVals.reduce((s, v) => s + v, 0) / (allVals.length || 1)
 
   // Los rótulos negativos son más anchos y no entran en el eje de 46px.
   const PAD = { top: 14, right: 18, bottom: 26, left: hayPerdidas ? 56 : 46 }
@@ -4510,8 +4512,14 @@ function AutosComparisonTab({ resumen, isDemoMode }) {
 
   // Último mes = mes actual (último item del array)
   const lastIdx = data[0].monthly.length - 1
-  const todosLosNetos = data.flatMap(a => a.monthly.map(m => m[metric]))
-  const promedio = todosLosNetos.reduce((s, v) => s + v, 0) / (todosLosNetos.length || 1)
+  // Promedio de lo que rinde UN auto en UN mes. Quedan afuera el mes en curso,
+  // que va a días de empezado, y los meses en que el auto todavía no estaba en
+  // la flota: contarlos como cero hundía el número sin que nada lo explicara.
+  const mesesCerrados = data.flatMap(a =>
+    a.monthly.slice(0, -1).filter(m => m.ingresos || m.gastos).map(m => m[metric]))
+  const promedio = mesesCerrados.length
+    ? mesesCerrados.reduce((s, v) => s + v, 0) / mesesCerrados.length
+    : 0
 
   return (
     <>
@@ -4533,12 +4541,12 @@ function AutosComparisonTab({ resumen, isDemoMode }) {
               <svg width="16" height="3" style={{ overflow: 'visible' }}>
                 <line x1="0" y1="1.5" x2="16" y2="1.5" stroke="var(--text-faint)" strokeWidth="1.5" strokeDasharray="4 3" />
               </svg>
-              <span style={{ fontSize: 10, color: 'var(--text-faint)', fontWeight: 600, fontFamily: "'DM Mono',monospace" }}>prom {fmt(Math.round(promedio))}</span>
+              <span style={{ fontSize: 10, color: 'var(--text-faint)', fontWeight: 600, fontFamily: "'DM Mono',monospace" }}>prom. de un auto {fmt(Math.round(promedio))}</span>
             </div>
           </div>
         </div>
 
-        <MultiLineChart data={data} metric={metric} />
+        <MultiLineChart data={data} metric={metric} promedio={promedio} />
       </div>
 
       {/* Cards de este mes por auto */}
