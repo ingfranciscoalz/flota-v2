@@ -69,16 +69,39 @@ async function pedir(path, { method = 'GET', headers = {}, body = null, intentos
 // muere. `guardarRefresh` se llama ANTES de devolver nada, para que una caída
 // posterior no nos deje sin sesión — perder el token nuevo obliga a volver a
 // capturarlo a mano con mitmproxy.
+// En mitmweb el header se lee como "authorization: Basic eWNX…", así que es
+// fácil copiar sólo el valor. Sin el esquema, Strix contesta "Malformed
+// header", que no dice una palabra sobre la causa. Lo completamos.
+export function normalizarClientAuth(valor) {
+  const v = String(valor ?? '').trim()
+  if (!v) return ''
+  return /^(basic|bearer)\s+\S/i.test(v) ? v : 'Basic ' + v
+}
+
 export async function obtenerAccessToken({ clientAuthorization, refreshToken, guardarRefresh }) {
-  if (!clientAuthorization) throw new StrixError('Falta STRIX_CLIENT_AUTHORIZATION', { reautenticar: true })
+  const auth = normalizarClientAuth(clientAuthorization)
+  if (!auth) throw new StrixError('Falta STRIX_CLIENT_AUTHORIZATION', { reautenticar: true })
   if (!refreshToken) throw new StrixError('No hay refresh token guardado', { reautenticar: true })
 
-  const tok = await pedir('/oauth/token', {
-    method: 'POST',
-    headers: { Authorization: clientAuthorization, 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }).toString(),
-    intentos: 2,
-  })
+  let tok
+  try {
+    tok = await pedir('/oauth/token', {
+      method: 'POST',
+      headers: { Authorization: auth, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }).toString(),
+      intentos: 2,
+    })
+  } catch (e) {
+    // Distinguir "la credencial del cliente está mal" de "el token murió":
+    // se arreglan de forma muy distinta y el mensaje de Strix no los separa.
+    if (e instanceof StrixError && /malformed header/i.test(e.message)) {
+      throw new StrixError('STRIX_CLIENT_AUTHORIZATION está mal: tiene que ser el header completo, "Basic " incluido', { status: e.status, reautenticar: true })
+    }
+    if (e instanceof StrixError && /invalid_grant/i.test(e.message)) {
+      throw new StrixError('El refresh token ya no sirve: hay que capturar uno nuevo con mitmproxy', { status: e.status, reautenticar: true })
+    }
+    throw e
+  }
 
   if (!tok?.access_token) throw new StrixError('Strix no devolvió access_token', { reautenticar: true })
   if (tok.refresh_token && tok.refresh_token !== refreshToken) await guardarRefresh(tok.refresh_token)

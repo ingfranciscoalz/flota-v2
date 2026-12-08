@@ -4914,8 +4914,12 @@ function KilometrosTab({ resumen, isDemoMode }) {
     <>
       {estado?.hay_error && (
         <div style={{ background: '#EF444414', border: '1px solid #EF444455', borderRadius: 12, padding: '11px 13px', marginBottom: 12 }}>
-          <div style={{ fontSize: 12, fontWeight: 700, color: '#EF4444', marginBottom: 3 }}>Strix: hay que renovar la sesión</div>
-          <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>Dejaron de llegar los kilómetros. Los datos que ya están siguen intactos.</div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#EF4444', marginBottom: 3 }}>Strix: dejaron de llegar los kilómetros</div>
+          <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>
+            {/* El motivo importa: una credencial mal cargada y un token vencido se
+                arreglan de forma distinta, y antes el aviso decía siempre lo mismo. */}
+            {estado.motivo || 'Revisá la configuración de Strix.'} Los datos que ya están siguen intactos.
+          </div>
         </div>
       )}
 

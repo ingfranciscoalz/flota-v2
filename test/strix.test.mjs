@@ -6,7 +6,7 @@ import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   rangoDelDia, diasEntre, hoyAR, ayerAR,
-  obtenerAccessToken, obtenerVehiculos, obtenerKmDelDia, crearSesion, StrixError,
+  obtenerAccessToken, obtenerVehiculos, obtenerKmDelDia, crearSesion, normalizarClientAuth, StrixError,
 } from '../api/_strix.js'
 
 const fetchReal = globalThis.fetch
@@ -35,6 +35,39 @@ const cfg = guardarRefresh => ({ clientAuthorization: 'Basic XYZ', refreshToken:
 
 beforeEach(() => { llamadas = [] })
 afterEach(() => { globalThis.fetch = fetchReal })
+
+test('normalizarClientAuth completa el esquema que falta', () => {
+  // Copiar sólo el valor del header en mitmweb es el error fácil de cometer,
+  // y Strix contesta "Malformed header" sin decir por qué.
+  assert.equal(normalizarClientAuth('eWNX...'), 'Basic eWNX...')
+  assert.equal(normalizarClientAuth('Basic eWNX...'), 'Basic eWNX...')
+  assert.equal(normalizarClientAuth('  Basic eWNX...  '), 'Basic eWNX...')
+  assert.equal(normalizarClientAuth('basic eWNX...'), 'basic eWNX...')  // ya trae esquema
+  assert.equal(normalizarClientAuth(''), '')
+  assert.equal(normalizarClientAuth(null), '')
+})
+
+test('una credencial de cliente sin esquema igual funciona', async () => {
+  simular([TOKEN_OK])
+  await obtenerAccessToken({ clientAuthorization: 'XYZ', refreshToken: 'RT1', guardarRefresh: async () => {} })
+  assert.equal(llamadas[0].headers.Authorization, 'Basic XYZ')
+})
+
+test('un "Malformed header" se explica como problema de la credencial, no del token', async () => {
+  simular([{ status: 400, body: { code: 'invalid_argument', description: 'Malformed header. Please consult the relevant specification.' } }])
+  await assert.rejects(
+    () => obtenerAccessToken(cfg(async () => {})),
+    e => e instanceof StrixError && /STRIX_CLIENT_AUTHORIZATION/.test(e.message),
+  )
+})
+
+test('un "invalid_grant" se explica como token muerto', async () => {
+  simular([{ status: 400, body: { code: 'invalid_grant', description: 'refresh token is invalid' } }])
+  await assert.rejects(
+    () => obtenerAccessToken(cfg(async () => {})),
+    e => e instanceof StrixError && /mitmproxy/.test(e.message),
+  )
+})
 
 test('rangoDelDia da los milisegundos del día completo en hora argentina', () => {
   // Valor verificado contra la app real: 2026-12-01 arranca en 1796094000000

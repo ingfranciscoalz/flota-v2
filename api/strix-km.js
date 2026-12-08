@@ -120,14 +120,14 @@ async function procesarUsuario({ supabase, ses, clientAuthorization, dias, hasta
     await supabase.from('strix_sesion')
       .update({ ultimo_error: mensaje.slice(0, 300) })
       .eq('user_id', ses.user_id)
-    if (e instanceof StrixError && e.reautenticar) await avisarSesionVencida(supabase, ses.user_id)
+    if (e instanceof StrixError && e.reautenticar) await avisarSesionVencida(supabase, ses.user_id, mensaje)
   }
   return out
 }
 
 // Aviso visible cuando hay que volver a capturar el refresh token: sin esto el
 // job queda mudo y los km se congelan sin que nadie se entere.
-async function avisarSesionVencida(supabase, userId) {
+async function avisarSesionVencida(supabase, userId, motivo) {
   try {
     if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) return
     webpush.setVapidDetails(process.env.VAPID_SUBJECT, process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY)
@@ -135,8 +135,9 @@ async function avisarSesionVencida(supabase, userId) {
     for (const s of subs || []) {
       try {
         await webpush.sendNotification(JSON.parse(s.subscription), JSON.stringify({
-          title: 'Strix: hay que renovar la sesión',
-          body: 'Dejaron de llegar los kilómetros. Hay que capturar un refresh token nuevo.',
+          title: 'Strix: dejaron de llegar los kilómetros',
+          // El motivo concreto, porque no siempre es el token
+          body: (motivo || 'Revisá la configuración de Strix.').slice(0, 160),
           tag: 'strix-sesion',
         }))
       } catch { /* una suscripción muerta no debe tumbar el job */ }
