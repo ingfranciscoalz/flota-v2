@@ -12,7 +12,11 @@
 -- es seguro mostrarlos.
 -- ============================================================
 
-CREATE OR REPLACE FUNCTION strix_estado()
+-- CREATE OR REPLACE no alcanza: Postgres no deja cambiar el tipo de retorno
+-- de una función existente (42P13). Hay que borrarla y volver a crearla.
+DROP FUNCTION IF EXISTS strix_estado();
+
+CREATE FUNCTION strix_estado()
 RETURNS TABLE (ultimo_ok TIMESTAMPTZ, hay_error BOOLEAN, motivo TEXT)
 LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
   SELECT s.ultimo_ok, s.ultimo_error IS NOT NULL, s.ultimo_error
