@@ -759,18 +759,26 @@ export function urlComprobante(valor) {
   const cache = firmas.get(path)
   if (cache && cache.vence > Date.now()) return cache.promesa
   const promesa = supabase.storage.from('comprobantes').createSignedUrl(path, VENCE_FIRMA)
-    .then(({ data }) => data?.signedUrl || null)
-    .catch(() => null)
+    .then(({ data }) => data?.signedUrl || urlPublica(path))
+    .catch(() => urlPublica(path))
   firmas.set(path, { promesa, vence: Date.now() + (VENCE_FIRMA - 300) * 1000 })
   return promesa
+}
+
+// Mientras la carpeta siga pública (antes de correr addendum8) o si la firma
+// falla, se usa el link público, que es como andaba hasta ahora.
+function urlPublica(path) {
+  return supabase.storage.from('comprobantes').getPublicUrl(path).data?.publicUrl || null
 }
 
 async function firmarVarios(valores, segundos) {
   const paths = [...new Set(valores.map(pathComprobante).filter(Boolean))]
   const mapa = new Map()
   if (!paths.length) return mapa
-  const { data } = await supabase.storage.from('comprobantes').createSignedUrls(paths, segundos)
-  for (const f of data || []) if (f.signedUrl) mapa.set(f.path, f.signedUrl)
+  try {
+    const { data } = await supabase.storage.from('comprobantes').createSignedUrls(paths, segundos)
+    for (const f of data || []) if (f.signedUrl) mapa.set(f.path, f.signedUrl)
+  } catch { /* se usa el link público */ }
   return mapa
 }
 
@@ -795,7 +803,7 @@ export async function getWeeklyTurnosConComprobantes(fechaDesde, fechaHasta) {
   return filas.map(t => {
     const comprobantes = listaComprobantes(t.comprobante_url).map(v => {
       const p = pathComprobante(v)
-      return { url: p ? firmados.get(p) : v, pdf: esPdf(v) }
+      return { url: p ? (firmados.get(p) || urlPublica(p)) : v, pdf: esPdf(v) }
     }).filter(c => c.url)
     return { ...t, comprobantes, comprobante_url: comprobantes[0]?.url || null }
   })
