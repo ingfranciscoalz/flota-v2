@@ -1,4 +1,4 @@
-const CACHE = 'flota-v22'
+const CACHE = 'flota-v23'
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', e => e.waitUntil(
@@ -18,6 +18,8 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url)
   // Supabase API — siempre red, nunca cache
   if (url.hostname.includes('supabase.co')) return
+  // Funciones de Vercel (ej. la cuenta del chofer) — siempre red
+  if (url.pathname.startsWith('/api/')) return
 
   // Navegación (HTML / index.html) — NETWORK-FIRST
   // Así siempre cargás la versión más nueva apenas hay conexión

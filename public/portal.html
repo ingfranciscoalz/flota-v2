@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Mi cuenta · FLOTA</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --txt:#eef0f4; --sub:#9aa1ad; --rojo:#ff6b6b; --verde:#4cd18a; --ambar:#f5b84b; --borde:#262a33; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  main { max-width:560px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--sub); font-size:14px; }
+  .total { background:var(--card); border:1px solid var(--borde); border-radius:14px; padding:18px; margin:18px 0; }
+  .total .monto { font-size:34px; font-weight:700; margin-top:4px; }
+  .rojo { color:var(--rojo); } .verde { color:var(--verde); } .ambar { color:var(--ambar); }
+  h2 { font-size:15px; margin:26px 0 8px; color:var(--sub); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .fila { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px 14px; background:var(--card); border:1px solid var(--borde); border-radius:12px; margin-bottom:8px; }
+  .fila .dia { font-weight:600; }
+  .fila .det { color:var(--sub); font-size:13px; margin-top:2px; }
+  .comps { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+  .comps a { display:block; }
+  .comps img { width:46px; height:46px; object-fit:cover; border-radius:8px; border:1px solid var(--borde); }
+  .comps .pdf { font-size:12px; padding:6px 8px; border:1px solid var(--borde); border-radius:8px; color:var(--txt); text-decoration:none; }
+  .vacio { color:var(--sub); font-size:14px; padding:6px 2px; }
+  .error { margin-top:40px; text-align:center; color:var(--sub); }
+  .pie { color:var(--sub); font-size:12px; margin-top:28px; }
+</style>
+</head>
+<body>
+<main id="app"><p class="sub">Cargando…</p></main>
+<script>
+(function () {
+  var app = document.getElementById('app')
+  var t = new URLSearchParams(location.search).get('t') || ''
+  var pesos = function (n) { return '$' + Math.round(n || 0).toLocaleString('es-AR') }
+  var dias = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb']
+  var fecha = function (iso) { var d = new Date(iso + 'T12:00:00Z'); return dias[d.getUTCDay()] + ' ' + d.getUTCDate() + '/' + (d.getUTCMonth() + 1) }
+  var el = function (tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e }
+
+  fetch('/api/portal?t=' + encodeURIComponent(t)).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j } }) })
+    .then(function (r) { if (!r.ok) throw new Error(r.j.error || 'Error'); dibujar(r.j) })
+    .catch(function (e) { app.innerHTML = ''; app.appendChild(el('p', 'error', e.message === 'Link no válido' ? 'Este link no es válido. Pedile uno nuevo al dueño de la flota.' : 'No se pudo cargar tu cuenta. Probá de nuevo en un rato.')) })
+
+  function dibujar(d) {
+    app.innerHTML = ''
+    app.appendChild(el('h1', null, d.nombre))
+    app.appendChild(el('div', 'sub', [d.auto, 'Tarifa por día: ' + pesos(d.tarifa)].filter(Boolean).join(' · ')))
+
+    var tot = el('div', 'total')
+    tot.appendChild(el('div', 'sub', d.deuda > 0 ? 'Debés hasta ayer' : 'Estás al día'))
+    tot.appendChild(el('div', 'monto ' + (d.deuda > 0 ? 'rojo' : 'verde'), pesos(d.deuda)))
+    if (d.adelanto > 0) tot.appendChild(el('div', 'sub', 'Tenés ' + pesos(d.adelanto) + ' pagados por adelantado.'))
+    app.appendChild(tot)
+
+    app.appendChild(el('h2', null, 'Días que debés'))
+    if (!d.debe.length) app.appendChild(el('div', 'vacio', 'Ninguno.'))
+    d.debe.forEach(function (x) {
+      var f = el('div', 'fila'), izq = el('div')
+      izq.appendChild(el('div', 'dia', fecha(x.fecha)))
+      if (x.pagado > 0) izq.appendChild(el('div', 'det', 'Pagaste ' + pesos(x.pagado) + ' de ' + pesos(d.tarifa)))
+      f.appendChild(izq)
+      f.appendChild(el('div', 'rojo', pesos(x.falta)))
+      app.appendChild(f)
+    })
+
+    app.appendChild(el('h2', null, 'Días pagados'))
+    if (!d.pagos.length) app.appendChild(el('div', 'vacio', 'Todavía no hay pagos cargados.'))
+    d.pagos.forEach(function (p) {
+      var f = el('div', 'fila'), izq = el('div')
+      izq.appendChild(el('div', 'dia', fecha(p.fecha)))
+      izq.appendChild(el('div', 'det ' + (p.completo ? 'verde' : 'ambar'), p.completo ? pesos(p.monto) + ' · completo' : pesos(p.monto) + ' de ' + pesos(d.tarifa) + ' · parcial'))
+      f.appendChild(izq)
+      var c = el('div', 'comps')
+      p.comprobantes.forEach(function (k) {
+        var a = el('a'); a.href = k.url; a.target = '_blank'; a.rel = 'noopener'
+        if (k.pdf) { a.className = 'pdf'; a.textContent = 'PDF' } else { var i = el('img'); i.src = k.url; i.alt = 'Comprobante'; i.loading = 'lazy'; a.appendChild(i) }
+        c.appendChild(a)
+      })
+      f.appendChild(c)
+      app.appendChild(f)
+    })
+
+    app.appendChild(el('p', 'pie', 'Cuenta desde el ' + fecha(d.desde) + '. Para cargar un pago, mandá el comprobante por WhatsApp.'))
+  }
+})()
+</script>
+</body>
+</html>
