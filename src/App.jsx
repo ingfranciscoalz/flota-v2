@@ -17,7 +17,9 @@ import {
   generateChoferLink, desvincularChofer, vincularChofer,
   getMyChoferData, getMisTurnos, getMisFrancos, choferMarcarTurno, uploadComprobante,
   getWeeklyTurnosConComprobantes,
+  urlComprobante, getPagosRevision, aprobarPago, descartarPago, updateChoferCobro, getPortalLink, renovarPortalLink,
 } from './data'
+import { listaComprobantes, esPdf } from './deuda'
 // reports.js se importa dinámicamente al exportar (evita cargar jsPDF en el bundle inicial)
 
 // ── CONSTANTES ────────────────────────────────────────────────────────────────
@@ -565,12 +567,14 @@ function WeeklyReportModal({ onClose, showToast, nombreFlota }) {
                   <div key={t.id} style={{ background: 'var(--bg)', borderRadius: 12, padding: '12px 14px', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 12 }}>
                     {/* Thumbnail */}
                     <a href={t.comprobante_url} target="_blank" rel="noopener noreferrer" style={{ flexShrink: 0 }}>
-                      <img
+                      {t.comprobantes?.[0]?.pdf ? (
+                        <div style={{ width: 52, height: 52, borderRadius: 8, border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, fontWeight: 700, color: 'var(--text)' }}>PDF</div>
+                      ) : <img
                         src={t.comprobante_url}
                         alt="comprobante"
                         style={{ width: 52, height: 52, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--border)', display: 'block' }}
                         onError={e => { e.target.style.display = 'none' }}
-                      />
+                      />}
                     </a>
                     {/* Info */}
                     <div style={{ flex: 1, minWidth: 0 }}>
@@ -2352,7 +2356,7 @@ function ChoferApp({ choferData, showToast, onSignOut, theme, toggleTheme }) {
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
                     {existingUrls.map((url, i) => (
                       <div key={i} onClick={() => setVisorUrl(url)} style={{ position: 'relative', cursor: 'pointer' }}>
-                        <img src={url} alt={`Comprobante ${i + 1}`} style={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 10, border: '2px solid #10B98155', display: 'block' }} />
+                        <CompImg valor={url} alt={`Comprobante ${i + 1}`} style={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 10, border: '2px solid #10B98155', display: 'block' }} />
                         <div style={{ position: 'absolute', bottom: 3, right: 3, background: '#00000088', borderRadius: 4, padding: '1px 4px', fontSize: 9, color: '#fff', fontWeight: 700 }}>VER</div>
                       </div>
                     ))}
@@ -2442,7 +2446,7 @@ function ChoferApp({ choferData, showToast, onSignOut, theme, toggleTheme }) {
         <div className="modal-overlay" onClick={() => setVisorUrl(null)}>
           <div className="modal-sheet" style={{ textAlign: 'center' }}>
             <div className="modal-title">Comprobante</div>
-            <img src={visorUrl} alt="Comprobante" style={{ width: '100%', borderRadius: 12, marginBottom: 16, maxHeight: '60vh', objectFit: 'contain' }} />
+            <CompImg valor={visorUrl} style={{ width: '100%', borderRadius: 12, marginBottom: 16, maxHeight: '60vh', objectFit: 'contain' }} />
             <button className="modal-close" onClick={() => setVisorUrl(null)}>Cerrar</button>
           </div>
         </div>
@@ -2452,6 +2456,102 @@ function ChoferApp({ choferData, showToast, onSignOut, theme, toggleTheme }) {
 }
 
 // ── CHOFER LINK MODAL (para el dueño — genera QR de vinculación) ──────────────
+// La carpeta de comprobantes es privada: cada archivo se muestra con un link
+// firmado que se pide al momento.
+function useUrlComprobante(valor) {
+  const [url, setUrl] = useState(null)
+  useEffect(() => {
+    let vivo = true
+    setUrl(null)
+    if (valor) urlComprobante(valor).then(u => { if (vivo) setUrl(u) })
+    return () => { vivo = false }
+  }, [valor])
+  return url
+}
+
+function CompImg({ valor, style, alt = 'Comprobante', onClick }) {
+  const url = useUrlComprobante(valor)
+  if (esPdf(valor)) {
+    return (
+      <a href={url || undefined} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
+        style={{ ...style, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-inner)', color: 'var(--text)', fontWeight: 700, fontSize: 12, textDecoration: 'none' }}>
+        PDF
+      </a>
+    )
+  }
+  if (!url) return <div style={{ ...style, background: 'var(--bg-inner)' }} />
+  return <img src={url} alt={alt} style={style} onClick={onClick} />
+}
+
+function CompAbrir({ valor, style, children }) {
+  const url = useUrlComprobante(valor)
+  return <a href={url || undefined} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} style={style}>{children}</a>
+}
+
+// Teléfono para WhatsApp, desde qué día se le cuenta la deuda y link a su cuenta.
+function ChoferCobroModal({ chofer, isDemoMode, showToast, onClose, onSaved }) {
+  const [telefono, setTelefono] = useState(chofer.telefono || '')
+  const [desde, setDesde] = useState(chofer.deuda_desde || '')
+  const [link, setLink] = useState(null)
+  const [saving, setSaving] = useState(false)
+
+  const guardar = async () => {
+    if (isDemoMode) return showToast('👁 Modo demo — los cambios no se guardan', 'info')
+    setSaving(true)
+    const { error } = await updateChoferCobro(chofer.id, { telefono: telefono.trim(), deuda_desde: desde })
+    setSaving(false)
+    if (error) return showToast('⚠ ' + error.message, 'error')
+    showToast('✓ Guardado')
+    onSaved?.()
+    onClose()
+  }
+  const traerLink = async (renovar = false) => {
+    if (isDemoMode) return showToast('👁 Modo demo', 'info')
+    try { setLink(await (renovar ? renovarPortalLink(chofer.id) : getPortalLink(chofer.id))) }
+    catch (e) { showToast('⚠ ' + e.message, 'error') }
+  }
+  const copiar = async () => {
+    try { await navigator.clipboard.writeText(link); showToast('✓ Link copiado') } catch { showToast('Copialo a mano', 'info') }
+  }
+  const tel = telefono.replace(/\D/g, '')
+  const waHref = link && tel ? `https://wa.me/549${tel.replace(/^(54)?9?0?/, '')}?text=${encodeURIComponent('Acá podés ver tus días pagados y lo que debés: ' + link)}` : null
+
+  return (
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal-sheet">
+        <div className="modal-date">COBRO POR WHATSAPP</div>
+        <div className="modal-title">{chofer.nombre}</div>
+        <div className="form-group">
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>Celular del chofer (el que usa para mandar los comprobantes)</div>
+          <input className="form-input" inputMode="tel" placeholder="Ej: 351 1234567" value={telefono} onChange={e => setTelefono(e.target.value)} />
+        </div>
+        <div className="form-group">
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>Contar la deuda desde</div>
+          <input className="form-input" type="date" value={desde} onChange={e => setDesde(e.target.value)} />
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>Los pagos que llegan se aplican al día más viejo que debe a partir de esta fecha.</div>
+        </div>
+        <button className="action-btn ab-pagado" disabled={saving} onClick={guardar}>{saving ? '...' : 'Guardar'}</button>
+
+        <div className="stitle">Su cuenta</div>
+        {link ? (
+          <>
+            <div style={{ fontSize: 12, wordBreak: 'break-all', background: 'var(--bg-inner)', borderRadius: 10, padding: 10, marginBottom: 8 }}>{link}</div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="action-btn" onClick={copiar}>Copiar</button>
+              {waHref && <a className="action-btn" href={waHref} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'none', textAlign: 'center' }}>Mandar por WhatsApp</a>}
+              <button className="action-btn" onClick={() => traerLink(true)}>Cambiar link</button>
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>"Cambiar link" deja sin efecto el anterior.</div>
+          </>
+        ) : (
+          <button className="action-btn" onClick={() => traerLink(false)}>Ver link de su cuenta</button>
+        )}
+        <button className="modal-close" onClick={onClose}>Cerrar</button>
+      </div>
+    </div>
+  )
+}
+
 function ChoferLinkModal({ chofer, isDemoMode, showToast, onClose }) {
   const [linkUrl, setLinkUrl] = useState(null)
   const [qrDataUrl, setQrDataUrl] = useState(null)
@@ -2903,20 +3003,23 @@ function DayModal({ ds, cal, turnoBase, daysInMonth, filterAuto, vistaChoferes, 
                   </div>
                   {monto ? (
                     <div style={{ fontFamily: "'DM Mono',monospace", fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>
-                      Pagó: {fmt(monto)}{info.marcado_por === 'chofer' ? <span style={{ marginLeft: 6, fontSize: 10, background: '#3F7DF511', border: '1px solid #3F7DF533', borderRadius: 5, padding: '1px 5px', color: '#3F7DF5' }}>chofer</span> : null}
+                      Pagó: {fmt(monto)}{info.marcado_por === 'whatsapp' ? <span style={{ marginLeft: 6, fontSize: 10, background: '#10B98111', border: '1px solid #10B98133', borderRadius: 5, padding: '1px 5px', color: '#10B981' }}>WhatsApp</span> : info.marcado_por === 'chofer' ? <span style={{ marginLeft: 6, fontSize: 10, background: '#3F7DF511', border: '1px solid #3F7DF533', borderRadius: 5, padding: '1px 5px', color: '#3F7DF5' }}>chofer</span> : null}
                     </div>
                   ) : null}
                   {info.comprobante_url ? (
                     <div style={{ marginBottom: 10 }}>
-                      <div style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 5 }}>Comprobante</div>
+                      <div style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 5 }}>{listaComprobantes(info.comprobante_url).length > 1 ? 'Comprobantes' : 'Comprobante'}</div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {listaComprobantes(info.comprobante_url).map((comp, i) => (
                       <div
-                        onClick={() => setCompVisor(info.comprobante_url)}
+                        key={i}
+                        onClick={() => !esPdf(comp) && setCompVisor(comp)}
                         style={{ cursor: 'pointer', borderRadius: 10, overflow: 'hidden', border: '1px solid var(--border)', display: 'inline-block', position: 'relative' }}
                       >
-                        <img
-                          src={info.comprobante_url}
+                        <CompImg
+                          valor={comp}
                           alt="comprobante"
-                          style={{ width: '100%', maxHeight: 140, objectFit: 'cover', display: 'block' }}
+                          style={{ width: listaComprobantes(info.comprobante_url).length > 1 ? 90 : 160, height: 120, maxHeight: 140, objectFit: 'cover', display: 'block' }}
                         />
                         <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0, transition: 'opacity 0.2s' }}
                           onMouseEnter={e => e.currentTarget.style.opacity = 1}
@@ -2924,6 +3027,8 @@ function DayModal({ ds, cal, turnoBase, daysInMonth, filterAuto, vistaChoferes, 
                         >
                           <span style={{ color: '#fff', fontSize: 22 }}>🔍</span>
                         </div>
+                      </div>
+                      ))}
                       </div>
                     </div>
                   ) : null}
@@ -2976,22 +3081,18 @@ function DayModal({ ds, cal, turnoBase, daysInMonth, filterAuto, vistaChoferes, 
           onClick={() => setCompVisor(null)}
           style={{ position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(0,0,0,0.92)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 16 }}
         >
-          <img
-            src={compVisor}
-            alt="Comprobante"
-            style={{ maxWidth: '100%', maxHeight: '80vh', borderRadius: 12, objectFit: 'contain', boxShadow: '0 8px 40px #000a' }}
+          <CompImg
+            valor={compVisor}
+            style={{ maxWidth: '100%', maxHeight: '80vh', minWidth: 120, minHeight: 120, borderRadius: 12, objectFit: 'contain', boxShadow: '0 8px 40px #000a' }}
             onClick={e => e.stopPropagation()}
           />
           <div style={{ display: 'flex', gap: 12, marginTop: 16 }}>
-            <a
-              href={compVisor}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={e => e.stopPropagation()}
+            <CompAbrir
+              valor={compVisor}
               style={{ padding: '10px 20px', background: '#3F7DF5', borderRadius: 10, color: '#fff', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}
             >
               ↗ Abrir original
-            </a>
+            </CompAbrir>
             <button
               onClick={() => setCompVisor(null)}
               style={{ padding: '10px 20px', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', borderRadius: 10, color: '#fff', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
@@ -3609,6 +3710,94 @@ function FlotaPage({ resumen, showToast, onRefresh, isDemoMode, isPro, onUpgrade
   )
 }
 
+// Comprobantes que llegaron por WhatsApp y no se cargaron solos: número
+// desconocido, monto o fecha que no se leen, repetidos, o a otra cuenta.
+function PagosRevision({ resumen, showToast, isDemoMode }) {
+  const [pagos, setPagos] = useState([])
+  const [edit, setEdit] = useState({}) // pagoId -> { chofer_id, monto }
+  const [busy, setBusy] = useState(null)
+  const [visor, setVisor] = useState(null)
+  const choferes = resumen?.config?.choferes_activos || []
+  const cfg = resumen?.config || {}
+
+  const load = useCallback(async () => {
+    if (isDemoMode) return
+    try { setPagos(await getPagosRevision()) } catch { /* la tabla todavía no existe */ }
+  }, [isDemoMode])
+  useEffect(() => { load() }, [load])
+
+  if (!pagos.length) return null
+
+  const val = p => ({ chofer_id: p.chofer_id || '', monto: p.monto ? String(p.monto) : '', ...(edit[p.id] || {}) })
+  const set = (id, k, v) => setEdit(e => ({ ...e, [id]: { ...val(pagos.find(p => p.id === id)), ...(e[id] || {}), [k]: v } }))
+
+  const aprobar = async p => {
+    const v = val(p)
+    const monto = Math.round(parseFloat(v.monto))
+    if (!v.chofer_id) return showToast('Elegí el chofer', 'error')
+    if (!monto || monto <= 0) return showToast('Poné el monto', 'error')
+    setBusy(p.id)
+    try {
+      const { asignacion, sobrante } = await aprobarPago(p, v.chofer_id, monto, cfg)
+      showToast(`✓ Cargado en ${asignacion.length} ${asignacion.length === 1 ? 'día' : 'días'}${sobrante > 0 ? `, sobraron ${fmt(sobrante)}` : ''}`, 'success')
+      load()
+    } catch (e) { showToast('⚠ ' + e.message, 'error') }
+    setBusy(null)
+  }
+  const descartar = async p => {
+    setBusy(p.id)
+    const { error } = await descartarPago(p.id)
+    setBusy(null)
+    if (error) return showToast('⚠ ' + error.message, 'error')
+    load()
+  }
+
+  return (
+    <div className="card" style={{ marginBottom: 16, borderColor: '#F59E0B55' }}>
+      <div className="stitle" style={{ marginTop: 0 }}>Comprobantes a revisar ({pagos.length})</div>
+      {pagos.map(p => {
+        const v = val(p)
+        return (
+          <div key={p.id} style={{ background: 'var(--bg-inner)', borderRadius: 12, padding: 12, marginBottom: 8 }}>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+              {p.archivo_path && (
+                <div onClick={() => !esPdf(p.archivo_path) && setVisor(p.archivo_path)} style={{ cursor: 'pointer', flexShrink: 0 }}>
+                  <CompImg valor={p.archivo_path} style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 8, border: '1px solid var(--border)', display: 'block' }} />
+                </div>
+              )}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: '#F59E0B' }}>{p.motivo_revision || 'A revisar'}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {p.choferes?.nombre || `Tel. ${p.telefono || '?'}`}{p.fecha_pago ? ` · ${p.fecha_pago.split('-').reverse().join('/')}` : ''}{p.medio ? ` · ${p.medio}` : ''}
+                </div>
+                {p.destino && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>A: {p.destino}</div>}
+                {p.nro_operacion && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Op. {p.nro_operacion}</div>}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+              <select className="form-input" style={{ flex: 1 }} value={v.chofer_id} onChange={e => set(p.id, 'chofer_id', e.target.value)}>
+                <option value="">Chofer…</option>
+                {choferes.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+              </select>
+              <input className="form-input" style={{ width: 110 }} inputMode="numeric" placeholder="Monto" value={v.monto} onChange={e => set(p.id, 'monto', e.target.value.replace(/[^\d]/g, ''))} />
+            </div>
+            <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+              <button className="action-btn ab-pagado" style={{ flex: 1 }} disabled={busy === p.id} onClick={() => aprobar(p)}>{busy === p.id ? '...' : 'Cargar pago'}</button>
+              <button className="action-btn ab-quitar" style={{ flex: 1 }} disabled={busy === p.id} onClick={() => descartar(p)}>Descartar</button>
+            </div>
+          </div>
+        )
+      })}
+      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Al cargarlo, el monto va al día más viejo que debe ese chofer y sigue con los siguientes.</div>
+      {visor && (
+        <div onClick={() => setVisor(null)} style={{ position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(0,0,0,0.92)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <CompImg valor={visor} style={{ maxWidth: '100%', maxHeight: '85vh', minWidth: 120, minHeight: 120, borderRadius: 12, objectFit: 'contain' }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 function DeudasTab({ resumen, showToast, isDemoMode }) {
   const [deudas, setDeudas] = useState([])
   const [loading, setLoading] = useState(true)
@@ -3686,6 +3875,7 @@ function DeudasTab({ resumen, showToast, isDemoMode }) {
 
   return (
     <>
+      <PagosRevision resumen={resumen} showToast={showToast} isDemoMode={isDemoMode} />
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
         <div>
@@ -3807,6 +3997,7 @@ function AutosTab({ resumen, showToast, onRefresh, isDemoMode, isPro, onUpgrade 
   const [editChoferNombre, setEditChoferNombre] = useState('')
   const [savingChoferEdit, setSavingChoferEdit] = useState(false)
   const [linkModal, setLinkModal] = useState(null) // chofer completo para modal de vinculación
+  const [cobroModal, setCobroModal] = useState(null) // chofer: teléfono, deuda desde y link de su cuenta
   const [vencimientos, setVencimientos] = useState({}) // autoId -> {vtv, seguro}
   const [savingVenc, setSavingVenc] = useState(null)
   const [deleteConfirm, setDeleteConfirm] = useState(null) // { id, nombre }
@@ -3941,6 +4132,15 @@ function AutosTab({ resumen, showToast, onRefresh, isDemoMode, isPro, onUpgrade 
           loading={deletingChofer}
         />
       )}
+      {cobroModal && (
+        <ChoferCobroModal
+          chofer={cobroModal}
+          isDemoMode={isDemoMode}
+          showToast={showToast}
+          onSaved={onRefresh}
+          onClose={() => setCobroModal(null)}
+        />
+      )}
       {linkModal && (
         <ChoferLinkModal
           chofer={linkModal}
@@ -4038,6 +4238,13 @@ function AutosTab({ resumen, showToast, onRefresh, isDemoMode, isPro, onUpgrade 
                     }
                   </div>
                   <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                    <button
+                      title="Cobro por WhatsApp y link de su cuenta"
+                      style={{ width: 30, height: 30, border: `1px solid ${c.telefono ? '#0F3020' : 'var(--border)'}`, background: c.telefono ? '#0A1A10' : 'var(--bg-input)', color: c.telefono ? '#10B981' : 'var(--text-sub)', borderRadius: 8, fontSize: 14, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                      onClick={() => setCobroModal(c)}
+                    >
+                      💬
+                    </button>
                     <button
                       title={c.chofer_user_id ? 'Gestionar acceso' : 'Vincular chofer'}
                       style={{ width: 30, height: 30, border: `1px solid ${c.chofer_user_id ? '#0F3020' : 'var(--border)'}`, background: c.chofer_user_id ? '#0A1A10' : 'var(--bg-input)', color: c.chofer_user_id ? '#10B981' : 'var(--text-sub)', borderRadius: 8, fontSize: 14, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}

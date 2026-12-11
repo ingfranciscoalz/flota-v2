@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { pathComprobante, listaComprobantes, esPdf, asignarPago, guardarComprobantes, hoyAR } from './deuda'
 
 async function uid() {
   const { data: { session } } = await supabase.auth.getSession()
@@ -742,11 +743,43 @@ export async function uploadComprobante(chofer_id, fecha, imageFile) {
     return { error }
   }
 
-  const { data: urlData } = supabase.storage
-    .from('comprobantes')
-    .getPublicUrl(data.path)
+  // La carpeta es privada: se guarda el path y se firma al mostrarlo.
+  return { url: data.path }
+}
 
-  return { url: urlData.publicUrl }
+// ── COMPROBANTES PRIVADOS ─────────────────────────────────────────────────────
+// Los archivos se ven con links firmados que vencen. Las filas viejas guardan
+// la URL pública: de ahí se saca el path y se firma igual.
+const firmas = new Map()
+const VENCE_FIRMA = 3600
+
+export function urlComprobante(valor) {
+  const path = pathComprobante(valor)
+  if (!path) return Promise.resolve(valor || null)
+  const cache = firmas.get(path)
+  if (cache && cache.vence > Date.now()) return cache.promesa
+  const promesa = supabase.storage.from('comprobantes').createSignedUrl(path, VENCE_FIRMA)
+    .then(({ data }) => data?.signedUrl || urlPublica(path))
+    .catch(() => urlPublica(path))
+  firmas.set(path, { promesa, vence: Date.now() + (VENCE_FIRMA - 300) * 1000 })
+  return promesa
+}
+
+// Mientras la carpeta siga pública (antes de correr addendum8) o si la firma
+// falla, se usa el link público, que es como andaba hasta ahora.
+function urlPublica(path) {
+  return supabase.storage.from('comprobantes').getPublicUrl(path).data?.publicUrl || null
+}
+
+async function firmarVarios(valores, segundos) {
+  const paths = [...new Set(valores.map(pathComprobante).filter(Boolean))]
+  const mapa = new Map()
+  if (!paths.length) return mapa
+  try {
+    const { data } = await supabase.storage.from('comprobantes').createSignedUrls(paths, segundos)
+    for (const f of data || []) if (f.signedUrl) mapa.set(f.path, f.signedUrl)
+  } catch { /* se usa el link público */ }
+  return mapa
 }
 
 // ── COMPROBANTES SEMANALES ────────────────────────────────────────────────────
@@ -764,5 +797,87 @@ export async function getWeeklyTurnosConComprobantes(fechaDesde, fechaHasta) {
     .not('comprobante_url', 'is', null)
     .order('fecha', { ascending: false })
   if (error) throw error
+  // Links firmados por 7 días: el PDF del reporte los usa como enlace.
+  const filas = data || []
+  const firmados = await firmarVarios(filas.flatMap(t => listaComprobantes(t.comprobante_url)), 7 * 86400)
+  return filas.map(t => {
+    const comprobantes = listaComprobantes(t.comprobante_url).map(v => {
+      const p = pathComprobante(v)
+      return { url: p ? (firmados.get(p) || urlPublica(p)) : v, pdf: esPdf(v) }
+    }).filter(c => c.url)
+    return { ...t, comprobantes, comprobante_url: comprobantes[0]?.url || null }
+  })
+}
+
+// ── PAGOS POR WHATSAPP ────────────────────────────────────────────────────────
+export async function getPagosRevision() {
+  const id = await uid()
+  const { data, error } = await supabase.from('pagos')
+    .select('id, chofer_id, telefono, fecha_pago, monto, nro_operacion, destino, medio, archivo_path, motivo_revision, created_at, choferes ( nombre )')
+    .eq('user_id', id).eq('estado', 'revision')
+    .order('created_at', { ascending: false })
+  if (error) throw error
   return data || []
+}
+
+export async function descartarPago(pagoId) {
+  return supabase.from('pagos').update({ estado: 'descartado' }).eq('id', pagoId)
+}
+
+// Aprobar un comprobante que estaba en revisión: mismo reparto que hace el
+// webhook (primero el día más viejo que se debe, después los siguientes).
+export async function aprobarPago(pago, choferId, monto, cfg) {
+  const user_id = await uid()
+  const { data: chofer, error: errCh } = await supabase.from('choferes')
+    .select('id, auto_id, deuda_desde, autos ( turno_base )').eq('id', choferId).single()
+  if (errCh) throw errCh
+  const desde = chofer.deuda_desde || hoyAR()
+  const tarifa = Number(chofer.autos?.turno_base || cfg.turno_base)
+  const [{ data: turnos, error: errT }, { data: francos }] = await Promise.all([
+    supabase.from('turnos').select('fecha, monto, comprobante_url').eq('chofer_id', choferId).gte('fecha', desde),
+    supabase.from('francos').select('fecha, motivo').eq('chofer_id', choferId).gte('fecha', desde),
+  ])
+  if (errT) throw errT
+  const pagados = new Map((turnos || []).map(t => [t.fecha, Number(t.monto || 0)]))
+  const comps = new Map((turnos || []).map(t => [t.fecha, listaComprobantes(t.comprobante_url)]))
+  const { asignacion, sobrante } = asignarPago({
+    monto, desde, pagados, francos: new Map((francos || []).map(f => [f.fecha, f.motivo || 'franco'])),
+    francoWeekday: cfg.franco_weekday, tarifa,
+  })
+  if (asignacion.length) {
+    const { error } = await supabase.from('turnos').upsert(asignacion.map(a => ({
+      user_id, chofer_id: choferId, fecha: a.fecha, monto: a.total, marcado_por: 'whatsapp',
+      comprobante_url: guardarComprobantes([...(comps.get(a.fecha) || []), pago.archivo_path]),
+    })), { onConflict: 'chofer_id,fecha' })
+    if (error) throw error
+  }
+  const { error } = await supabase.from('pagos').update({
+    estado: 'aplicado', chofer_id: choferId, monto, motivo_revision: null, asignacion,
+  }).eq('id', pago.id)
+  if (error) throw error
+  return { asignacion, sobrante }
+}
+
+// ── WEB DEL CHOFER ────────────────────────────────────────────────────────────
+export async function updateChoferCobro(id, { telefono, deuda_desde }) {
+  return supabase.from('choferes').update({ telefono: telefono || null, deuda_desde: deuda_desde || null }).eq('id', id)
+}
+
+export async function getPortalLink(choferId) {
+  const { data, error } = await supabase.from('choferes').select('portal_token').eq('id', choferId).single()
+  if (error) throw error
+  let token = data.portal_token
+  if (!token) {
+    const bytes = crypto.getRandomValues(new Uint8Array(18))
+    token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const { error: e2 } = await supabase.from('choferes').update({ portal_token: token }).eq('id', choferId)
+    if (e2) throw e2
+  }
+  return `${window.location.origin}/portal.html?t=${token}`
+}
+
+// Cambia el link: el anterior deja de funcionar.
+export async function renovarPortalLink(choferId) {
+  await supabase.from('choferes').update({ portal_token: null }).eq('id', choferId)
+  return getPortalLink(choferId)
 }
