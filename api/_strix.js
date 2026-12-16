@@ -125,6 +125,27 @@ export async function obtenerVehiculos(auth) {
     .filter(v => v.id)
 }
 
+// Un rastreador puede informar cualquier cosa: el 15/12/2026 el Siena saltó de
+// 206.397 a 4.482.960 km de un día para el otro, y Strix lo servía así. De ese
+// número dependen las alertas de mantenimiento, así que un valor imposible no
+// se guarda: mejor un odómetro viejo que uno absurdo.
+//
+// El techo es deliberadamente holgado — estos autos hacen hasta ~600 km/día —
+// porque la idea es descartar disparates, no discutir un día movido.
+export const MAX_KM_POR_DIA = 1500
+
+export function odometroPlausible(anterior, nuevo, desdeISO, hastaISO) {
+  if (!Number.isFinite(nuevo) || nuevo <= 0) return { ok: false, motivo: 'no es un número válido' }
+  // Sin valor previo no hay con qué comparar: se acepta y la próxima corrida ya tiene referencia.
+  if (!anterior) return { ok: true }
+  if (nuevo < anterior) return { ok: false, motivo: `iría para atrás: ${anterior} → ${nuevo}` }
+  const dias = Math.max(1, Math.round((Date.parse(hastaISO + 'T00:00:00Z') - Date.parse(desdeISO + 'T00:00:00Z')) / 86_400_000))
+  if (nuevo - anterior > dias * MAX_KM_POR_DIA) {
+    return { ok: false, motivo: `salto imposible: ${Math.round(nuevo - anterior).toLocaleString('es-AR')} km en ${dias} día${dias === 1 ? '' : 's'}` }
+  }
+  return { ok: true }
+}
+
 // Rango en milisegundos epoch de un día completo en hora argentina.
 export function rangoDelDia(fechaISO) {
   const [y, m, d] = fechaISO.split('-').map(Number)

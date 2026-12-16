@@ -6,7 +6,7 @@ import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   rangoDelDia, diasEntre, hoyAR, ayerAR,
-  obtenerAccessToken, obtenerVehiculos, obtenerKmDelDia, crearSesion, normalizarClientAuth, StrixError,
+  obtenerAccessToken, obtenerVehiculos, obtenerKmDelDia, crearSesion, normalizarClientAuth, odometroPlausible, StrixError,
 } from '../api/_strix.js'
 
 const fetchReal = globalThis.fetch
@@ -35,6 +35,31 @@ const cfg = guardarRefresh => ({ clientAuthorization: 'Basic XYZ', refreshToken:
 
 beforeEach(() => { llamadas = [] })
 afterEach(() => { globalThis.fetch = fetchReal })
+
+test('odometroPlausible frena el salto que rompió el Siena', () => {
+  // 15/12/2026: Strix informó 4.482.960 km para un auto que venía en 206.397.
+  const r = odometroPlausible(206397, 4482960, '2026-12-07', '2026-12-15')
+  assert.equal(r.ok, false)
+  assert.match(r.motivo, /salto imposible/)
+})
+
+test('odometroPlausible deja pasar el movimiento normal', () => {
+  assert.equal(odometroPlausible(206397, 206997, '2026-12-14', '2026-12-15').ok, true)   // 600 km en un día
+  assert.equal(odometroPlausible(206397, 208032, '2026-12-07', '2026-12-15').ok, true)   // 1.635 km en ocho
+  assert.equal(odometroPlausible(206397, 207897, '2026-12-14', '2026-12-15').ok, true)   // justo en el techo
+  assert.equal(odometroPlausible(206397, 207898, '2026-12-14', '2026-12-15').ok, false)  // un metro más
+})
+
+test('odometroPlausible rechaza que vaya para atrás o valga cualquier cosa', () => {
+  assert.equal(odometroPlausible(206397, 200000, '2026-12-14', '2026-12-15').ok, false)
+  assert.equal(odometroPlausible(206397, 0, '2026-12-14', '2026-12-15').ok, false)
+  assert.equal(odometroPlausible(206397, NaN, '2026-12-14', '2026-12-15').ok, false)
+})
+
+test('sin valor previo acepta: no hay con qué comparar', () => {
+  assert.equal(odometroPlausible(0, 206397, '2026-12-14', '2026-12-15').ok, true)
+  assert.equal(odometroPlausible(null, 206397, '2026-12-14', '2026-12-15').ok, true)
+})
 
 test('normalizarClientAuth completa el esquema que falta', () => {
   // Copiar sólo el valor del header en mitmweb es el error fácil de cometer,

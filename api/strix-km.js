@@ -17,7 +17,7 @@
 
 import webpush from 'web-push'
 import { createClient } from '@supabase/supabase-js'
-import { crearSesion, ayerAR, diasEntre, StrixError } from './_strix.js'
+import { crearSesion, ayerAR, diasEntre, odometroPlausible, StrixError } from './_strix.js'
 
 export const config = { maxDuration: 60 }
 
@@ -49,7 +49,7 @@ export default async function handler(req, res) {
 }
 
 async function procesarUsuario({ supabase, ses, clientAuthorization, dias, hasta }) {
-  const out = { user_id: ses.user_id, guardados: 0, pedidos: 0, autos: [], truncado: false }
+  const out = { user_id: ses.user_id, guardados: 0, pedidos: 0, autos: [], truncado: false, odometrosRechazados: [] }
   try {
     // El refresh token rota: se guarda el nuevo apenas Strix lo devuelve, antes
     // de seguir. Si el proceso muere después, el token guardado es el válido.
@@ -74,15 +74,6 @@ async function procesarUsuario({ supabase, ses, clientAuthorization, dias, hasta
     out.sinCruzar = (autos || []).filter(a => !paresConocidos.some(p => p.auto.id === a.id)).map(a => a.patente)
 
     for (const { auto, veh } of paresConocidos) {
-      // El odómetro llega gratis con /things y alimenta las alertas de
-      // mantenimiento, que hasta ahora dependían de cargarlo a mano.
-      if (veh.odometro != null) {
-        await supabase.from('kms').upsert(
-          { user_id: ses.user_id, auto_id: auto.id, kms_actuales: Math.round(veh.odometro), actualizado_en: hasta },
-          { onConflict: 'user_id,auto_id' },
-        )
-      }
-
       const { data: ultimo } = await supabase
         .from('km_diarios').select('fecha').eq('auto_id', auto.id)
         .order('fecha', { ascending: false }).limit(1)
@@ -107,6 +98,13 @@ async function procesarUsuario({ supabase, ses, clientAuthorization, dias, hasta
         out.guardados++
       }
       out.autos.push(detalle)
+
+      // El odómetro va al final, con los días del período ya guardados: si el
+      // rastreador informa un disparate hace falta reconstruirlo sumándolos.
+      // Alimenta las alertas de mantenimiento, que antes dependían de que
+      // alguien lo cargara a mano, así que dejarlo congelado tampoco sirve.
+      await actualizarOdometro({ supabase, ses, auto, veh, hasta, out })
+
       if (out.truncado) break
     }
 
@@ -123,6 +121,41 @@ async function procesarUsuario({ supabase, ses, clientAuthorization, dias, hasta
     if (e instanceof StrixError && e.reautenticar) await avisarSesionVencida(supabase, ses.user_id, mensaje)
   }
   return out
+}
+
+// Guarda el odómetro si el rastreador informa algo creíble. Si no, lo
+// reconstruye sumando los km diarios, que vienen de otro endpoint y en el
+// episodio del 15/12/2026 siguieron siendo correctos mientras el odómetro
+// saltaba a 4.482.960 km.
+async function actualizarOdometro({ supabase, ses, auto, veh, hasta, out }) {
+  const { data: previo } = await supabase.from('kms')
+    .select('kms_actuales, actualizado_en').eq('auto_id', auto.id).limit(1)
+  const anterior = previo?.[0]?.kms_actuales || 0
+  const desde = previo?.[0]?.actualizado_en || hasta
+
+  let valor = null
+  const veredicto = veh.odometro == null
+    ? { ok: false, motivo: 'el rastreador no informó odómetro' }
+    : odometroPlausible(anterior, veh.odometro, desde, hasta)
+
+  if (veredicto.ok) {
+    valor = Math.round(veh.odometro)
+  } else if (anterior) {
+    // Reconstrucción: lo último bueno más lo recorrido desde entonces.
+    const { data: recorrido } = await supabase.from('km_diarios')
+      .select('km').eq('auto_id', auto.id).gt('fecha', desde).lte('fecha', hasta)
+    const suma = (recorrido || []).reduce((s, r) => s + parseFloat(r.km), 0)
+    valor = Math.round(anterior + suma)
+    out.odometrosRechazados.push(`${auto.nombre}: ${veredicto.motivo} — reconstruido en ${valor.toLocaleString('es-AR')} km`)
+  } else {
+    out.odometrosRechazados.push(`${auto.nombre}: ${veredicto.motivo} — sin valor previo, no se pudo reconstruir`)
+    return
+  }
+
+  await supabase.from('kms').upsert(
+    { user_id: ses.user_id, auto_id: auto.id, kms_actuales: valor, actualizado_en: hasta },
+    { onConflict: 'user_id,auto_id' },
+  )
 }
 
 // Aviso visible cuando hay que volver a capturar el refresh token: sin esto el
